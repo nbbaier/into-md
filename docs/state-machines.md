@@ -58,7 +58,7 @@ Shared slot: empty, or holding one generation, one owner (`anon` or `authed`), a
 
 The key is the URL plus raw, exclude, stripLinks, and encoding. `userAgent` is added only when the caller set one (`src/cache.ts:83-85`), so the default user agent still shares the previous key. A non-empty cookie header is hashed into the key (`src/cache.ts:86-88`). The cookie value is not written into the filename or the JSON. An empty cookie header is left out.
 
-Reads and writes of one file share a lock (`${target}.lock`, exclusive create, 10s wait, 30s stale) at `src/cache.ts:180-238`. A missing file or a lock error on read is a cache miss (`src/cache.ts:134-136`).
+Reads and writes of one file share a lock (`${target}.lock`, exclusive create, 10s wait, 30s stale) at `src/cache.ts:180-241`. A lock that has disappeared when it is statted is retried without being unlinked, so a replacement lock is left alone (`src/cache.ts:225-228`). A missing file or a lock error on read is a cache miss (`src/cache.ts:134-136`).
 
 ### Invariants
 

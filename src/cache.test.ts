@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCachePath, readFromCache, writeToCache } from "./cache";
@@ -265,4 +266,37 @@ describe("cache backward compatibility", () => {
     const cached = await readFromCache(url, { cacheDir: testCacheDir });
     expect(cached?.markdownTokens).toBe(1234);
   });
+
+  it("retries a vanished lock without unlinking its replacement", async () => {
+    const { code, stderr, stdout } = await new Promise<{
+      code: number | null;
+      stderr: string;
+      stdout: string;
+    }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["test", "./src/cache.lock-race.fixture.ts"],
+        { cwd: process.cwd() }
+      );
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      child.stdout.on("data", (chunk: Buffer) => {
+        out.push(chunk);
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        err.push(chunk);
+      });
+      child.on("error", reject);
+      child.on("close", (status: number | null) => {
+        resolve({
+          code: status,
+          stderr: Buffer.concat(err).toString(),
+          stdout: Buffer.concat(out).toString(),
+        });
+      });
+    });
+    if (code !== 0) {
+      throw new Error(stderr || stdout || `lock race fixture exited ${code}`);
+    }
+  }, 15_000);
 });

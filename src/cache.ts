@@ -219,14 +219,16 @@ async function acquireCacheLock<T>(
     if (errorCode(error) !== "EEXIST") {
       throw error;
     }
-    let stale = false;
+    let info: { mtimeMs: number };
     try {
-      const info = await stat(lockPath);
-      stale = Date.now() - info.mtimeMs > LOCK_STALE_MS;
-    } catch {
-      stale = true;
+      info = await stat(lockPath);
+    } catch (statError) {
+      if (errorCode(statError) === "ENOENT") {
+        return acquireCacheLock(lockPath, started, body);
+      }
+      throw statError;
     }
-    if (stale) {
+    if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
       await rm(lockPath, { force: true });
       return acquireCacheLock(lockPath, started, body);
     }
