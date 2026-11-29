@@ -134,7 +134,7 @@ Tables are converted to fenced JSON blocks for reliable LLM parsing:
 
 Converted markdown is cached in `~/.cache/into-md/` with a 1-hour TTL. Each entry stores the markdown, page metadata, final URL, and the strategy that produced it (`static`, `headless`, or `markdown`), so a cache hit skips fetching and conversion entirely and reports the original strategy in the `Strategy:` line and frontmatter.
 
-Entries are keyed by URL plus the options that change the output (`--raw`, `--exclude`, `--strip-links`, `--encoding`). Auto-detect reuses any fresh entry. A forced flag reuses only an entry its strategy could have produced, and otherwise re-fetches and overwrites it:
+Entries are keyed by URL plus the options that change the bytes or the markdown (`--raw`, `--exclude`, `--strip-links`, `--encoding`, `--cookies`, and `--user-agent`). A custom user agent and a cookies file each get their own entry, so an anonymous page is not reused for an authenticated request. Auto-detect reuses any fresh entry for that same identity. A forced flag reuses only an entry its strategy could have produced, and otherwise re-fetches and overwrites it:
 
 | Flag      | Reuses cached           | Re-fetches on cached |
 | --------- | ----------------------- | -------------------- |
@@ -142,7 +142,7 @@ Entries are keyed by URL plus the options that change the output (`--raw`, `--ex
 | `--js`    | `headless`              | `static`, `markdown` |
 | `--no-js` | `static`, `markdown`    | `headless`           |
 
-`--no-cache` skips both reading and writing the cache.
+`--no-cache` skips both reading and writing the cache. When two fetches of the same URL overlap, the cache keeps the page from the fetch that started later.
 
 ## Playwright & Browser Binaries
 

@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export interface CacheOptions {
@@ -10,10 +18,12 @@ export interface CacheOptions {
 
 /** Options that affect markdown output and should be part of the cache key */
 export interface ExtractionOptions {
+  cookies?: string;
   encoding?: string;
   excludeSelectors?: string[];
   raw?: boolean;
   stripLinks?: boolean;
+  userAgent?: string;
 }
 
 export interface CacheMetadata {
@@ -70,6 +80,12 @@ export const buildCachePath = (
     if (extraction.encoding) {
       parts.push(`encoding=${extraction.encoding}`);
     }
+    if (extraction.userAgent) {
+      parts.push(`ua=${extraction.userAgent}`);
+    }
+    if (extraction.cookies) {
+      parts.push(`cookies=${extraction.cookies}`);
+    }
     if (parts.length > 0) {
       hasher.update(`\n${parts.join("\n")}`);
     }
@@ -96,25 +112,25 @@ export async function readFromCache(
 
   const target = buildCachePath(url, cacheDir, extraction);
   try {
-    const [file, info] = await Promise.all([
-      readFile(target, "utf8"),
-      stat(target),
-    ]);
-    const payload = JSON.parse(file) as Record<string, unknown>;
-
-    // Reject older formats (v1 cached raw HTML, v2 lacked the strategy)
-    if (payload.cacheVersion !== CACHE_VERSION) {
-      return null;
-    }
-
-    const isFresh = info.mtimeMs + ttlMs > Date.now();
-    if (!isFresh) {
-      return null;
-    }
-    if (payload.url !== url) {
-      return null;
-    }
-    return payload as unknown as CachedResponse;
+    return await withCacheLock(target, async () => {
+      const payload = await readStored(target);
+      if (!payload) {
+        return null;
+      }
+      if (payload.cacheVersion !== CACHE_VERSION) {
+        return null;
+      }
+      if (typeof payload.fetchedAt !== "number") {
+        return null;
+      }
+      if (payload.fetchedAt + ttlMs <= Date.now()) {
+        return null;
+      }
+      if (payload.url !== url) {
+        return null;
+      }
+      return payload as unknown as CachedResponse;
+    });
   } catch {
     return null;
   }
@@ -124,7 +140,8 @@ export async function writeToCache(
   url: string,
   entry: CacheEntry,
   options?: Partial<CacheOptions>,
-  extraction?: ExtractionOptions
+  extraction?: ExtractionOptions,
+  fetchedAt = Date.now()
 ): Promise<void> {
   const { enabled = true, cacheDir = defaultCacheDir } = options ?? {};
 
@@ -137,8 +154,86 @@ export async function writeToCache(
   const payload: CachedResponse = {
     ...entry,
     cacheVersion: CACHE_VERSION,
-    fetchedAt: Date.now(),
+    fetchedAt,
     url,
   };
-  await writeFile(target, JSON.stringify(payload, null, 2), "utf8");
+  await withCacheLock(target, async () => {
+    const existing = await readStored(target);
+    if (
+      existing?.cacheVersion === CACHE_VERSION &&
+      typeof existing.fetchedAt === "number" &&
+      existing.fetchedAt >= fetchedAt
+    ) {
+      return;
+    }
+    const temp = `${target}.${process.pid}.${fetchedAt}.tmp`;
+    try {
+      await writeFile(temp, JSON.stringify(payload, null, 2), "utf8");
+      await rename(temp, target);
+    } catch (error) {
+      await rm(temp, { force: true });
+      throw error;
+    }
+  });
+}
+
+const LOCK_WAIT_MS = 10_000;
+const LOCK_STALE_MS = 30_000;
+
+const errorCode = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code)
+    : undefined;
+
+async function readStored(
+  target: string
+): Promise<Record<string, unknown> | null> {
+  try {
+    return JSON.parse(await readFile(target, "utf8")) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    return null;
+  }
+}
+
+function withCacheLock<T>(target: string, body: () => Promise<T>): Promise<T> {
+  return acquireCacheLock(`${target}.lock`, Date.now(), body);
+}
+
+async function acquireCacheLock<T>(
+  lockPath: string,
+  started: number,
+  body: () => Promise<T>
+): Promise<T> {
+  try {
+    const handle = await open(lockPath, "wx");
+    try {
+      return await body();
+    } finally {
+      await handle.close();
+      await rm(lockPath, { force: true });
+    }
+  } catch (error) {
+    if (errorCode(error) !== "EEXIST") {
+      throw error;
+    }
+    let stale = false;
+    try {
+      const info = await stat(lockPath);
+      stale = Date.now() - info.mtimeMs > LOCK_STALE_MS;
+    } catch {
+      stale = true;
+    }
+    if (stale) {
+      await rm(lockPath, { force: true });
+      return acquireCacheLock(lockPath, started, body);
+    }
+    if (Date.now() - started > LOCK_WAIT_MS) {
+      throw new Error("Timed out waiting for the cache lock", { cause: error });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return acquireCacheLock(lockPath, started, body);
+  }
 }

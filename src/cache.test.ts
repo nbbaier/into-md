@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCachePath, readFromCache, writeToCache } from "./cache";
 
@@ -220,6 +220,32 @@ describe("cache backward compatibility", () => {
 
     const cached = await readFromCache(url, { cacheDir: testCacheDir });
     expect(cached?.strategy).toBe("headless");
+  });
+
+  it("expires an entry from the stored fetch time, not a newer file modification time", async () => {
+    const url = "https://example.com/stale-clock";
+    await writeToCache(
+      url,
+      {
+        finalUrl: url,
+        markdown: "# Old",
+        metadata: {},
+        strategy: "static",
+      },
+      { cacheDir: testCacheDir }
+    );
+    const path = buildCachePath(url, testCacheDir);
+    const payload = JSON.parse(await readFile(path, "utf8")) as {
+      fetchedAt: number;
+    };
+    payload.fetchedAt = Date.now() - 2 * 60 * 60 * 1000;
+    await writeFile(path, JSON.stringify(payload));
+
+    const cached = await readFromCache(url, {
+      cacheDir: testCacheDir,
+      ttlMs: 60 * 60 * 1000,
+    });
+    expect(cached).toBeNull();
   });
 
   it("stores the server's markdown token count", async () => {
