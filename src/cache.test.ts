@@ -122,6 +122,29 @@ describe("cache backward compatibility", () => {
     expect(cached).toBeNull();
   });
 
+  it("rejects version 3 entries from before cookie scope was part of the key", async () => {
+    const url = "https://example.com/v3-private";
+    await writeToCache(
+      url,
+      {
+        finalUrl: url,
+        markdown: "# Private",
+        metadata: {},
+        strategy: "static",
+      },
+      { cacheDir: testCacheDir }
+    );
+    const path = buildCachePath(url, testCacheDir);
+    const payload = JSON.parse(await readFile(path, "utf8")) as {
+      cacheVersion: number;
+    };
+    payload.cacheVersion = 3;
+    await writeFile(path, JSON.stringify(payload));
+
+    const cached = await readFromCache(url, { cacheDir: testCacheDir });
+    expect(cached).toBeNull();
+  });
+
   it("rejects v2 cache entries that lack a strategy", async () => {
     const url = "https://example.com/v2-entry";
     const v2Entry = {

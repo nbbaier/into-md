@@ -12,9 +12,28 @@ import {
 // that cache hits and markdown responses never pay for loading it.
 import type { ExtractedContent } from "./extractor";
 
+function cookieCacheIdentity(records: CookieRecord[]): string | undefined {
+  if (records.length === 0) {
+    return undefined;
+  }
+  return records
+    .map((cookie) =>
+      [
+        cookie.domain,
+        cookie.path,
+        cookie.secure ? "1" : "0",
+        String(cookie.expires),
+        cookie.name,
+        cookie.value,
+      ].join("\t")
+    )
+    .sort()
+    .join("\n");
+}
+
 function extractionOptionsFrom(
   options: FetchOptions,
-  cookiesHeader?: string
+  cookies?: string
 ): ExtractionOptions {
   const result: ExtractionOptions = {};
   if (options.raw) {
@@ -32,8 +51,8 @@ function extractionOptionsFrom(
   if (options.userAgent) {
     result.userAgent = options.userAgent;
   }
-  if (cookiesHeader) {
-    result.cookies = cookiesHeader;
+  if (cookies) {
+    result.cookies = cookies;
   }
   return result;
 }
@@ -587,7 +606,10 @@ async function orchestrateFetch(
   options: FetchOptions
 ): Promise<FetchResult> {
   const cookies = await parseCookiesFile(options.cookiesPath);
-  const extraction = extractionOptionsFrom(options, cookies.header);
+  const extraction = extractionOptionsFrom(
+    options,
+    cookieCacheIdentity(cookies.playwrightCookies)
+  );
   const cached = await tryGetFromCache(url, mode, options, extraction);
   if (cached) {
     options.onStrategyResolved?.(cached.strategyUsed);

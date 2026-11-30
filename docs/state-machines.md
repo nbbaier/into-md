@@ -56,9 +56,9 @@ Shared slot: empty, or holding one generation, one owner (`anon` or `authed`), a
 | writing | mkdir, write, or rename throws | delivered, slot unchanged, stderr warning | `src/fetcher.ts:629-631` |
 | read | `fetchedAt + ttl` is in the past, or version/url mismatch, or the file does not parse | miss | `src/cache.ts:117-130`, `src/cache.ts:188-198` |
 
-The key is the URL plus raw, exclude, stripLinks, and encoding. `userAgent` is added only when the caller set one (`src/cache.ts:83-85`), so the default user agent still shares the previous key. A non-empty cookie header is hashed into the key (`src/cache.ts:86-88`). The cookie value is not written into the filename or the JSON. An empty cookie header is left out.
+The key is the URL plus raw, exclude, stripLinks, and encoding. `userAgent` is added only when the caller set one, so the default user agent still shares the previous key. Cookies are hashed from each record's domain, path, expiry, secure flag, name, and value, not from the `Cookie` header alone. The cookie value is not written into the filename or the JSON. An empty cookie list is left out. Entries written before that identity (`cacheVersion` 3) are misses.
 
-Reads and writes of one file share a lock (`${target}.lock`, exclusive create, 10s wait, 30s stale) at `src/cache.ts:180-241`. A lock that has disappeared when it is statted is retried without being unlinked, so a replacement lock is left alone (`src/cache.ts:225-228`). A missing file or a lock error on read is a cache miss (`src/cache.ts:134-136`).
+Reads and writes of one file share a lock (`${target}.lock`, exclusive create, 10 second wait, 30 second stale). A lock that has disappeared when it is statted is retried without being unlinked. A stale lock is removed by one reclaimer at a time, and a caller deletes the lock only when it still contains that caller's token. A missing file or a lock error on read is a cache miss.
 
 ### Invariants
 

@@ -11,7 +11,12 @@ const url = "https://example.com/lock-race";
 
 let inside = 0;
 let maxInside = 0;
+let scenario: "enoent" | "stale" = "enoent";
 let forcedEnoent = true;
+let staleSeen = 0;
+let staleRemovals = 0;
+let releaseStale: () => void = () => undefined;
+let staleBarrier: Promise<void> = Promise.resolve();
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -69,7 +74,7 @@ const mocked = {
         });
       });
     }),
-  readFile: async (path: string) => {
+  readFile: async (path: string, encoding?: string) => {
     const tracked = path.startsWith(dir) && !path.endsWith(".lock");
     if (tracked) {
       inside += 1;
@@ -79,7 +84,8 @@ const mocked = {
       if (tracked) {
         await waitUntil(() => inside >= 2, Date.now() + 200);
       }
-      return await readFile(path);
+      const data = await readFile(path);
+      return encoding === "utf8" ? data.toString() : data;
     } finally {
       if (tracked) {
         inside -= 1;
@@ -96,18 +102,41 @@ const mocked = {
         resolve();
       });
     }),
-  rm: (path: string) =>
-    new Promise<void>((resolve, reject) => {
-      fs.rm(path, { force: true }, (error) => {
-        if (error) {
-          reject(error);
+  rm: async (path: string) => {
+    const remove = () =>
+      new Promise<void>((resolve, reject) => {
+        fs.rm(path, { force: true }, (error) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve();
+        });
+      });
+    if (scenario === "stale" && path.endsWith(".lock")) {
+      staleRemovals += 1;
+      if (staleRemovals === 2) {
+        await waitUntil(() => inside >= 1, Date.now() + 300);
+        if (inside >= 1) {
+          await remove();
           return;
         }
-        resolve();
-      });
-    }),
+      }
+    }
+    await remove();
+  },
   stat: async (path: string) => {
-    if (path.endsWith(".lock") && forcedEnoent) {
+    const realStat = () =>
+      new Promise<import("node:fs").Stats>((resolve, reject) => {
+        fs.stat(path, (error, info) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve(info);
+        });
+      });
+    if (scenario === "enoent" && path.endsWith(".lock") && forcedEnoent) {
       forcedEnoent = false;
       await new Promise<void>((resolve, reject) => {
         fs.rm(path, { force: true }, (error) => {
@@ -121,15 +150,22 @@ const mocked = {
       await waitUntil(() => inside >= 1, Date.now() + 500);
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     }
-    return await new Promise<import("node:fs").Stats>((resolve, reject) => {
-      fs.stat(path, (error, info) => {
-        if (error) {
-          reject(error);
-          return;
+    if (scenario === "stale" && path.endsWith(".lock")) {
+      const text = await readFile(path).then(
+        (data) => data.toString(),
+        () => ""
+      );
+      if (text === "stale") {
+        staleSeen += 1;
+        if (staleSeen >= 2) {
+          releaseStale();
         }
-        resolve(info);
-      });
-    });
+        await staleBarrier;
+        const info = await realStat();
+        return { ...info, mtimeMs: Date.now() - 31_000 };
+      }
+    }
+    return await realStat();
   },
   writeFile: (path: string, data: string) =>
     new Promise<void>((resolve, reject) => {
@@ -146,9 +182,8 @@ const mocked = {
 mock.module("node:fs/promises", () => mocked);
 mock.module("fs/promises", () => mocked);
 
-test("a vanished lock is retried without unlinking its replacement", async () => {
-  const { buildCachePath, writeToCache } = await import("./cache");
-  await new Promise<void>((resolve, reject) => {
+const removeDir = () =>
+  new Promise<void>((resolve, reject) => {
     fs.rm(dir, { force: true, recursive: true }, (error) => {
       if (error) {
         reject(error);
@@ -157,9 +192,15 @@ test("a vanished lock is retried without unlinking its replacement", async () =>
       resolve();
     });
   });
+
+const runPair = async (lockContents: string) => {
+  const { buildCachePath, writeToCache } = await import("./cache");
+  inside = 0;
+  maxInside = 0;
+  await removeDir();
   await mocked.mkdir(dir);
   const lockPath = `${buildCachePath(url, dir)}.lock`;
-  await mocked.writeFile(lockPath, "");
+  await mocked.writeFile(lockPath, lockContents);
 
   const entry = {
     finalUrl: url,
@@ -174,16 +215,24 @@ test("a vanished lock is retried without unlinking its replacement", async () =>
       writeToCache(url, entry, options, undefined, Date.now() + 1),
     ]);
   } finally {
-    await new Promise<void>((resolve, reject) => {
-      fs.rm(dir, { force: true, recursive: true }, (error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve();
-      });
-    });
+    await removeDir();
   }
+};
 
+test("a vanished lock is retried without unlinking its replacement", async () => {
+  scenario = "enoent";
+  forcedEnoent = true;
+  await runPair("");
+  expect(maxInside).toBe(1);
+});
+
+test("two callers reclaim one stale lock without overlapping", async () => {
+  scenario = "stale";
+  staleSeen = 0;
+  staleRemovals = 0;
+  staleBarrier = new Promise((resolve) => {
+    releaseStale = resolve;
+  });
+  await runPair("stale");
   expect(maxInside).toBe(1);
 });

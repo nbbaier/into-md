@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   mkdir,
   open,
@@ -42,7 +42,7 @@ export interface CacheEntry {
   strategy: "static" | "headless" | "markdown";
 }
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 
 interface CachedResponse extends CacheEntry {
   cacheVersion: typeof CACHE_VERSION;
@@ -202,18 +202,77 @@ function withCacheLock<T>(target: string, body: () => Promise<T>): Promise<T> {
   return acquireCacheLock(`${target}.lock`, Date.now(), body);
 }
 
+function newLockToken(): string {
+  return `${process.pid}.${randomBytes(8).toString("hex")}`;
+}
+
+async function releaseLock(lockPath: string, token: string): Promise<void> {
+  let current = "";
+  try {
+    current = await readFile(lockPath, "utf8");
+  } catch {
+    return;
+  }
+  if (current === token) {
+    await rm(lockPath, { force: true });
+  }
+}
+
+async function reclaimStaleLock(lockPath: string): Promise<boolean> {
+  const gate = `${lockPath}.reclaim`;
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(gate, "wx");
+  } catch (error) {
+    if (errorCode(error) !== "EEXIST") {
+      throw error;
+    }
+    try {
+      const gateInfo = await stat(gate);
+      if (Date.now() - gateInfo.mtimeMs > LOCK_STALE_MS) {
+        await rm(gate, { force: true });
+      }
+    } catch (statError) {
+      if (errorCode(statError) !== "ENOENT") {
+        throw statError;
+      }
+    }
+    return false;
+  }
+  try {
+    let stale = false;
+    try {
+      const info = await stat(lockPath);
+      stale = Date.now() - info.mtimeMs > LOCK_STALE_MS;
+    } catch (statError) {
+      if (errorCode(statError) !== "ENOENT") {
+        throw statError;
+      }
+    }
+    if (stale) {
+      await rm(lockPath, { force: true });
+    }
+    return true;
+  } finally {
+    await handle.close();
+    await rm(gate, { force: true });
+  }
+}
+
 async function acquireCacheLock<T>(
   lockPath: string,
   started: number,
   body: () => Promise<T>
 ): Promise<T> {
+  const token = newLockToken();
   try {
     const handle = await open(lockPath, "wx");
     try {
+      await writeFile(lockPath, token, "utf8");
       return await body();
     } finally {
       await handle.close();
-      await rm(lockPath, { force: true });
+      await releaseLock(lockPath, token);
     }
   } catch (error) {
     if (errorCode(error) !== "EEXIST") {
@@ -228,12 +287,16 @@ async function acquireCacheLock<T>(
       }
       throw statError;
     }
-    if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-      await rm(lockPath, { force: true });
+    if (
+      Date.now() - info.mtimeMs > LOCK_STALE_MS &&
+      (await reclaimStaleLock(lockPath))
+    ) {
       return acquireCacheLock(lockPath, started, body);
     }
     if (Date.now() - started > LOCK_WAIT_MS) {
-      throw new Error("Timed out waiting for the cache lock", { cause: error });
+      throw new Error("Timed out waiting for the cache lock", {
+        cause: error,
+      });
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
     return acquireCacheLock(lockPath, started, body);
