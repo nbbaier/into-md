@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCachePath, readFromCache, writeToCache } from "./cache";
 
@@ -121,6 +122,29 @@ describe("cache backward compatibility", () => {
     expect(cached).toBeNull();
   });
 
+  it("rejects version 3 entries from before cookie scope was part of the key", async () => {
+    const url = "https://example.com/v3-private";
+    await writeToCache(
+      url,
+      {
+        finalUrl: url,
+        markdown: "# Private",
+        metadata: {},
+        strategy: "static",
+      },
+      { cacheDir: testCacheDir }
+    );
+    const path = buildCachePath(url, testCacheDir);
+    const payload = JSON.parse(await readFile(path, "utf8")) as {
+      cacheVersion: number;
+    };
+    payload.cacheVersion = 3;
+    await writeFile(path, JSON.stringify(payload));
+
+    const cached = await readFromCache(url, { cacheDir: testCacheDir });
+    expect(cached).toBeNull();
+  });
+
   it("rejects v2 cache entries that lack a strategy", async () => {
     const url = "https://example.com/v2-entry";
     const v2Entry = {
@@ -222,6 +246,32 @@ describe("cache backward compatibility", () => {
     expect(cached?.strategy).toBe("headless");
   });
 
+  it("expires an entry from the stored fetch time, not a newer file modification time", async () => {
+    const url = "https://example.com/stale-clock";
+    await writeToCache(
+      url,
+      {
+        finalUrl: url,
+        markdown: "# Old",
+        metadata: {},
+        strategy: "static",
+      },
+      { cacheDir: testCacheDir }
+    );
+    const path = buildCachePath(url, testCacheDir);
+    const payload = JSON.parse(await readFile(path, "utf8")) as {
+      fetchedAt: number;
+    };
+    payload.fetchedAt = Date.now() - 2 * 60 * 60 * 1000;
+    await writeFile(path, JSON.stringify(payload));
+
+    const cached = await readFromCache(url, {
+      cacheDir: testCacheDir,
+      ttlMs: 60 * 60 * 1000,
+    });
+    expect(cached).toBeNull();
+  });
+
   it("stores the server's markdown token count", async () => {
     const url = "https://example.com/negotiated";
     await writeToCache(
@@ -239,4 +289,37 @@ describe("cache backward compatibility", () => {
     const cached = await readFromCache(url, { cacheDir: testCacheDir });
     expect(cached?.markdownTokens).toBe(1234);
   });
+
+  it("retries a vanished lock without unlinking its replacement", async () => {
+    const { code, stderr, stdout } = await new Promise<{
+      code: number | null;
+      stderr: string;
+      stdout: string;
+    }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["test", "./src/cache.lock-race.fixture.ts"],
+        { cwd: process.cwd() }
+      );
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      child.stdout.on("data", (chunk: Buffer) => {
+        out.push(chunk);
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        err.push(chunk);
+      });
+      child.on("error", reject);
+      child.on("close", (status: number | null) => {
+        resolve({
+          code: status,
+          stderr: Buffer.concat(err).toString(),
+          stdout: Buffer.concat(out).toString(),
+        });
+      });
+    });
+    if (code !== 0) {
+      throw new Error(stderr || stdout || `lock race fixture exited ${code}`);
+    }
+  }, 15_000);
 });

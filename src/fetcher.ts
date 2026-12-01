@@ -12,7 +12,30 @@ import {
 // that cache hits and markdown responses never pay for loading it.
 import type { ExtractedContent } from "./extractor";
 
-function extractionOptionsFrom(options: FetchOptions): ExtractionOptions {
+// Records keep file order: the Cookie header sends them in that order, and a
+// server that reads the first matching cookie can pick a different account.
+function cookieCacheIdentity(records: CookieRecord[]): string | undefined {
+  if (records.length === 0) {
+    return undefined;
+  }
+  return records
+    .map((cookie) =>
+      [
+        cookie.domain,
+        cookie.path,
+        cookie.secure ? "1" : "0",
+        String(cookie.expires),
+        cookie.name,
+        cookie.value,
+      ].join("\t")
+    )
+    .join("\n");
+}
+
+function extractionOptionsFrom(
+  options: FetchOptions,
+  cookies?: string
+): ExtractionOptions {
   const result: ExtractionOptions = {};
   if (options.raw) {
     result.raw = true;
@@ -25,6 +48,12 @@ function extractionOptionsFrom(options: FetchOptions): ExtractionOptions {
   }
   if (options.encoding) {
     result.encoding = options.encoding;
+  }
+  if (options.userAgent) {
+    result.userAgent = options.userAgent;
+  }
+  if (cookies) {
+    result.cookies = cookies;
   }
   return result;
 }
@@ -64,6 +93,11 @@ interface CookieRecord {
   path: string;
   secure: boolean;
   value: string;
+}
+
+interface ParsedCookies {
+  header?: string;
+  playwrightCookies: CookieRecord[];
 }
 
 /** Raw HTTP result before the extract→convert pipeline runs */
@@ -160,7 +194,8 @@ async function parseCookiesFile(cookiesPath?: string): Promise<{
 
 async function fetchWithHttp(
   url: string,
-  options: FetchOptions
+  options: FetchOptions,
+  cookiesHeader?: string
 ): Promise<InternalFetchResult> {
   const controller = new AbortController();
   const timeout = setTimeout(
@@ -168,7 +203,6 @@ async function fetchWithHttp(
     options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   );
 
-  const { header: cookiesHeader } = await parseCookiesFile(options.cookiesPath);
   const headers = new Headers({
     Accept: "text/markdown, text/html",
     "Accept-Encoding": "identity",
@@ -234,7 +268,8 @@ async function fetchWithHttp(
 
 async function fetchWithBrowser(
   url: string,
-  options: FetchOptions
+  options: FetchOptions,
+  playwrightCookies: CookieRecord[]
 ): Promise<InternalFetchResult> {
   let playwright: typeof import("playwright") | null = null;
   try {
@@ -248,7 +283,6 @@ async function fetchWithBrowser(
     );
   }
 
-  const { playwrightCookies } = await parseCookiesFile(options.cookiesPath);
   const browser = await launchBrowser(playwright);
   try {
     const context = await browser.newContext({
@@ -369,7 +403,8 @@ const CACHEABLE_STRATEGIES: Record<
 async function tryGetFromCache(
   url: string,
   mode: RenderMode,
-  options: FetchOptions
+  options: FetchOptions,
+  extraction: ExtractionOptions
 ): Promise<FetchResult | null> {
   if (options.noCache) {
     return null;
@@ -378,7 +413,7 @@ async function tryGetFromCache(
   const cached = await readFromCache(
     url,
     { enabled: !options.noCache, ...options.cache },
-    extractionOptionsFrom(options)
+    extraction
   );
   if (!cached) {
     return null;
@@ -417,19 +452,25 @@ interface FetchModeResult {
 
 async function fetchHeadless(
   url: string,
-  options: FetchOptions
+  options: FetchOptions,
+  cookies: ParsedCookies
 ): Promise<FetchModeResult> {
-  const result = await fetchWithBrowser(url, options);
+  const result = await fetchWithBrowser(
+    url,
+    options,
+    cookies.playwrightCookies
+  );
   return { finalUrl: result.finalUrl, html: result.html, strategy: "headless" };
 }
 
 async function fetchWithAutoDetect(
   url: string,
-  options: FetchOptions
+  options: FetchOptions,
+  cookies: ParsedCookies
 ): Promise<FetchModeResult> {
   logVerbose("Auto-detect mode: starting static probe", options);
 
-  const staticResult = await fetchWithHttp(url, options);
+  const staticResult = await fetchWithHttp(url, options, cookies.header);
 
   if (staticResult.strategyUsed === "markdown") {
     return {
@@ -472,7 +513,7 @@ async function fetchWithAutoDetect(
       `Auto-detect: ${stage1.reason}, falling back to headless`,
       options
     );
-    return fetchHeadless(url, options);
+    return fetchHeadless(url, options, cookies);
   }
 
   // Stage 2 judges the page itself, so it runs before --exclude is applied.
@@ -492,7 +533,7 @@ async function fetchWithAutoDetect(
       `Auto-detect: ${stage2.reason}, falling back to headless`,
       options
     );
-    return fetchHeadless(url, options);
+    return fetchHeadless(url, options, cookies);
   }
 
   if (options.excludeSelectors?.length) {
@@ -510,10 +551,11 @@ async function fetchWithAutoDetect(
 async function fetchWithMode(
   url: string,
   mode: RenderMode,
-  options: FetchOptions
+  options: FetchOptions,
+  cookies: ParsedCookies
 ): Promise<FetchModeResult> {
   if (mode === "static") {
-    const result = await fetchWithHttp(url, options);
+    const result = await fetchWithHttp(url, options, cookies.header);
     if (result.strategyUsed === "markdown") {
       return {
         finalUrl: result.finalUrl,
@@ -527,10 +569,10 @@ async function fetchWithMode(
   }
 
   if (mode === "headless") {
-    return fetchHeadless(url, options);
+    return fetchHeadless(url, options, cookies);
   }
 
-  return fetchWithAutoDetect(url, options);
+  return fetchWithAutoDetect(url, options, cookies);
 }
 
 async function htmlToMarkdownPipeline(
@@ -564,13 +606,19 @@ async function orchestrateFetch(
   mode: RenderMode,
   options: FetchOptions
 ): Promise<FetchResult> {
-  const cached = await tryGetFromCache(url, mode, options);
+  const cookies = await parseCookiesFile(options.cookiesPath);
+  const extraction = extractionOptionsFrom(
+    options,
+    cookieCacheIdentity(cookies.playwrightCookies)
+  );
+  const cached = await tryGetFromCache(url, mode, options, extraction);
   if (cached) {
     options.onStrategyResolved?.(cached.strategyUsed);
     return cached;
   }
 
-  const result = await fetchWithMode(url, mode, options);
+  const startedAt = Date.now();
+  const result = await fetchWithMode(url, mode, options, cookies);
   options.onStrategyResolved?.(result.strategy);
 
   let markdown: string;
@@ -587,18 +635,24 @@ async function orchestrateFetch(
   }
 
   if (!options.noCache) {
-    await writeToCache(
-      url,
-      {
-        finalUrl: result.finalUrl,
-        markdown,
-        markdownTokens,
-        metadata,
-        strategy: result.strategy,
-      },
-      { enabled: !options.noCache, ...options.cache },
-      extractionOptionsFrom(options)
-    );
+    try {
+      await writeToCache(
+        url,
+        {
+          finalUrl: result.finalUrl,
+          markdown,
+          markdownTokens,
+          metadata,
+          strategy: result.strategy,
+        },
+        { enabled: !options.noCache, ...options.cache },
+        extraction,
+        startedAt
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error(`Warning: could not cache the page: ${detail}`);
+    }
   }
 
   return {
