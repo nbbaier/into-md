@@ -11,7 +11,7 @@ const url = "https://example.com/lock-race";
 
 let inside = 0;
 let maxInside = 0;
-let scenario: "enoent" | "stale" = "enoent";
+let scenario: "enoent" | "stale" | "token-write-fails" = "enoent";
 let forcedEnoent = true;
 let staleSeen = 0;
 let staleRemovals = 0;
@@ -169,6 +169,11 @@ const mocked = {
   },
   writeFile: (path: string, data: string) =>
     new Promise<void>((resolve, reject) => {
+      if (scenario === "token-write-fails" && path.endsWith(".lock")) {
+        scenario = "enoent";
+        reject(Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }));
+        return;
+      }
       fs.writeFile(path, data, (error) => {
         if (error) {
           reject(error);
@@ -193,6 +198,14 @@ const removeDir = () =>
     });
   });
 
+const entry = {
+  finalUrl: url,
+  markdown: "# raced",
+  metadata: {},
+  strategy: "static" as const,
+};
+const options = { cacheDir: dir, enabled: true };
+
 const runPair = async (lockContents: string) => {
   const { buildCachePath, writeToCache } = await import("./cache");
   inside = 0;
@@ -202,13 +215,6 @@ const runPair = async (lockContents: string) => {
   const lockPath = `${buildCachePath(url, dir)}.lock`;
   await mocked.writeFile(lockPath, lockContents);
 
-  const entry = {
-    finalUrl: url,
-    markdown: "# raced",
-    metadata: {},
-    strategy: "static" as const,
-  };
-  const options = { cacheDir: dir, enabled: true };
   try {
     await Promise.all([
       writeToCache(url, entry, options, undefined, Date.now()),
@@ -235,4 +241,22 @@ test("two callers reclaim one stale lock without overlapping", async () => {
   });
   await runPair("stale");
   expect(maxInside).toBe(1);
+});
+
+test("a failed token write removes the lock it created", async () => {
+  const { buildCachePath, writeToCache } = await import("./cache");
+  await removeDir();
+  await mocked.mkdir(dir);
+  const lockPath = `${buildCachePath(url, dir)}.lock`;
+  scenario = "token-write-fails";
+  try {
+    await expect(writeToCache(url, entry, options)).rejects.toThrow("ENOSPC");
+    expect(fs.existsSync(lockPath)).toBe(false);
+
+    const started = Date.now();
+    await writeToCache(url, entry, options);
+    expect(Date.now() - started).toBeLessThan(1000);
+  } finally {
+    await removeDir();
+  }
 });

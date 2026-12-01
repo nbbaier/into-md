@@ -12,6 +12,8 @@ import {
 // that cache hits and markdown responses never pay for loading it.
 import type { ExtractedContent } from "./extractor";
 
+// Records keep file order: the Cookie header sends them in that order, and a
+// server that reads the first matching cookie can pick a different account.
 function cookieCacheIdentity(records: CookieRecord[]): string | undefined {
   if (records.length === 0) {
     return undefined;
@@ -27,7 +29,6 @@ function cookieCacheIdentity(records: CookieRecord[]): string | undefined {
         cookie.value,
       ].join("\t")
     )
-    .sort()
     .join("\n");
 }
 

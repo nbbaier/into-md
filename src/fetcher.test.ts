@@ -204,6 +204,22 @@ describe("request identity and completion", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
+  it("does not reuse a page fetched with the same cookies in another order", async () => {
+    await mkdir(testCacheDir, { recursive: true });
+    const accountA = ".example.com\tTRUE\t/\tFALSE\t0\tsid\taccountA\n";
+    const accountB = ".example.com\tTRUE\t/\tFALSE\t0\tsid\taccountB\n";
+    const aFirst = join(testCacheDir, "a-first.txt");
+    const bFirst = join(testCacheDir, "b-first.txt");
+    await writeFile(aFirst, accountA + accountB);
+    await writeFile(bFirst, accountB + accountA);
+
+    await fetchPage(url, { cache, cookiesPath: aFirst, mode: "static" });
+    await fetchPage(url, { cache, cookiesPath: bFirst, mode: "static" });
+    await fetchPage(url, { cache, cookiesPath: aFirst, mode: "static" });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the newer page when an earlier fetch finishes last", async () => {
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {

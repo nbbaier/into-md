@@ -265,40 +265,58 @@ async function acquireCacheLock<T>(
   body: () => Promise<T>
 ): Promise<T> {
   const token = newLockToken();
+  let handle: Awaited<ReturnType<typeof open>>;
   try {
-    const handle = await open(lockPath, "wx");
-    try {
-      await writeFile(lockPath, token, "utf8");
-      return await body();
-    } finally {
-      await handle.close();
-      await releaseLock(lockPath, token);
-    }
+    handle = await open(lockPath, "wx");
   } catch (error) {
     if (errorCode(error) !== "EEXIST") {
       throw error;
     }
-    let info: { mtimeMs: number };
+    return waitForCacheLock(lockPath, started, body, error);
+  }
+  try {
+    await writeFile(lockPath, token, "utf8");
+  } catch (error) {
+    // This caller created the file, so it can remove it without a token check.
     try {
-      info = await stat(lockPath);
-    } catch (statError) {
-      if (errorCode(statError) === "ENOENT") {
-        return acquireCacheLock(lockPath, started, body);
-      }
-      throw statError;
+      await handle.close();
+    } finally {
+      await rm(lockPath, { force: true });
     }
-    if (
-      Date.now() - info.mtimeMs > LOCK_STALE_MS &&
-      (await reclaimStaleLock(lockPath))
-    ) {
+    throw error;
+  }
+  try {
+    return await body();
+  } finally {
+    await handle.close();
+    await releaseLock(lockPath, token);
+  }
+}
+
+async function waitForCacheLock<T>(
+  lockPath: string,
+  started: number,
+  body: () => Promise<T>,
+  cause: unknown
+): Promise<T> {
+  let info: { mtimeMs: number };
+  try {
+    info = await stat(lockPath);
+  } catch (statError) {
+    if (errorCode(statError) === "ENOENT") {
       return acquireCacheLock(lockPath, started, body);
     }
-    if (Date.now() - started > LOCK_WAIT_MS) {
-      throw new Error("Timed out waiting for the cache lock", {
-        cause: error,
-      });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    throw statError;
+  }
+  if (
+    Date.now() - info.mtimeMs > LOCK_STALE_MS &&
+    (await reclaimStaleLock(lockPath))
+  ) {
     return acquireCacheLock(lockPath, started, body);
   }
+  if (Date.now() - started > LOCK_WAIT_MS) {
+    throw new Error("Timed out waiting for the cache lock", { cause });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return acquireCacheLock(lockPath, started, body);
 }
