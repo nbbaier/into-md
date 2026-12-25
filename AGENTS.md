@@ -21,6 +21,7 @@ The pipeline runs fetch → extract → convert → frontmatter:
 ## Commands
 
 - `bun run start -- <url>` — run the CLI from source.
+- `bun run verify` — run `check`, `typecheck`, and `test` in parallel (the full CI suite in one call).
 - `bun test`, `bun run typecheck`, `bun run check` (Ultracite/Biome; `bun run fix` autofixes) — CI runs all three.
 - `bun run build` — bundle with tsdown into `dist/`.
 - Cutting a release (version, tag, npm publish, GitHub release): follow `docs/RELEASING.md`.

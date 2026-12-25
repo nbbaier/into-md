@@ -1,6 +1,7 @@
 _.log
 .cache
 .cachebro/
+.test-cache-*/
 .DS_Store
 .env
 .env.development.local
