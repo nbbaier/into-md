@@ -35,11 +35,11 @@
   "scripts": {
     "build": "tsdown",
     "build:watch": "tsdown --watch",
-    "check": "ultracite check",
+    "check": "biome check --no-errors-on-unmatched ./",
     "deploy": "alchemy deploy --stage prod",
     "destroy": "alchemy destroy",
     "dev": "alchemy dev --stage dev",
-    "fix": "ultracite fix",
+    "fix": "biome check --write --no-errors-on-unmatched ./",
     "release:major": "npm version major -m 'v%s' && bun run build && git push --follow-tags",
     "release:minor": "npm version minor -m 'v%s' && bun run build && git push --follow-tags",
     "release:patch": "npm version patch -m 'v%s' && bun run build && git push --follow-tags",
