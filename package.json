@@ -50,10 +50,7 @@
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
-    "@types/turndown": "^5.0.6",
-    "alchemy": "^0.93.7",
     "commander": "^15.0.0",
-    "hono": "^4.13.7",
     "linkedom": "^0.18.13",
     "parse5": "^8.0.1",
     "playwright": "^1.63.0",
@@ -63,10 +60,11 @@
     "@biomejs/biome": "2.5.12",
     "@types/bun": "^1.4.2",
     "@types/node": "^26.5.0",
+    "@types/turndown": "^5.0.6",
+    "alchemy": "^0.93.7",
+    "hono": "^4.13.7",
     "tsdown": "^0.23.0",
+    "typescript": "^7.0.2",
     "ultracite": "7.11.0"
-  },
-  "peerDependencies": {
-    "typescript": "^7.0.2"
   }
 }

@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Installing `into-md` no longer pulls in the landing page's deploy toolchain
+  (`alchemy`, `hono`) or TypeScript: 252 → 28 packages, 568 MB → 29 MB.
+
 ## [1.0.2] - 2026-10-05
 
 ### Changed
