@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "file=$(jq -r '.tool_input.file_path // empty'); case \"$file\" in *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|*.json|*.jsonc|*.css) ./node_modules/.bin/biome check --write --no-errors-on-unmatched \"$file\" ;; esac"
+            "command": "if file=$(jq -r '.tool_input.file_path // empty' 2>/dev/null); then case \"$file\" in *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|*.json|*.jsonc|*.css) ./node_modules/.bin/biome check --write --no-errors-on-unmatched \"$file\" ;; esac; else ./node_modules/.bin/biome check --write --no-errors-on-unmatched ./; fi"
           }
         ]
       }
