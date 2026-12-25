@@ -1,8 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { spawn } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
-import { buildCachePath, readFromCache, writeToCache } from "./cache";
+import {
+  buildCachePath,
+  type CacheFs,
+  createCacheStore,
+  readFromCache,
+  writeToCache,
+} from "./cache";
 
 const testCacheDir = join(process.cwd(), ".test-cache-into-md");
 
@@ -289,37 +303,198 @@ describe("cache backward compatibility", () => {
     const cached = await readFromCache(url, { cacheDir: testCacheDir });
     expect(cached?.markdownTokens).toBe(1234);
   });
+});
+
+describe("cache lock races", () => {
+  const lockRaceDir = join(process.cwd(), ".test-cache-lock-race");
+  const raceUrl = "https://example.com/lock-race";
+  const raceEntry = {
+    finalUrl: raceUrl,
+    markdown: "# raced",
+    metadata: {},
+    strategy: "static" as const,
+  };
+  const raceOptions = { cacheDir: lockRaceDir, enabled: true };
+
+  beforeEach(async () => {
+    await rm(lockRaceDir, { force: true, recursive: true });
+    await mkdir(lockRaceDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(lockRaceDir, { force: true, recursive: true });
+  });
+
+  function createGate() {
+    let resolved = false;
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = () => {
+        if (!resolved) {
+          resolved = true;
+          resolve();
+        }
+      };
+    });
+    return {
+      release,
+      wait: (timeoutMs: number) =>
+        resolved
+          ? Promise.resolve()
+          : Promise.race([
+              promise,
+              new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+            ]),
+    };
+  }
+
+  function createRaceHarness(
+    scenario: "enoent" | "stale" | "token-write-fails"
+  ) {
+    let inside = 0;
+    let maxInside = 0;
+    let forcedEnoent = true;
+    let staleSeen = 0;
+    let staleRemovals = 0;
+    let failTokenWrite = scenario === "token-write-fails";
+    const enteredGate = createGate();
+    const overlapGate = createGate();
+    const staleGate = createGate();
+
+    const fs: CacheFs = {
+      mkdir,
+      open,
+      readFile: async (path, encoding) => {
+        const tracked = path.startsWith(lockRaceDir) && !path.endsWith(".lock");
+        if (tracked) {
+          inside += 1;
+          maxInside = Math.max(maxInside, inside);
+          enteredGate.release();
+          if (inside >= 2) {
+            overlapGate.release();
+          }
+        }
+        try {
+          if (tracked && scenario !== "token-write-fails") {
+            // Hold the critical section for 10x the 1ms retry interval so any
+            // broken lock lets the second caller overlap deterministically.
+            await overlapGate.wait(10);
+          }
+          return await readFile(path, encoding);
+        } finally {
+          if (tracked) {
+            inside -= 1;
+          }
+        }
+      },
+      rename,
+      rm: async (path, options) => {
+        if (scenario === "stale" && path.toString().endsWith(".lock")) {
+          staleRemovals += 1;
+          if (staleRemovals === 2) {
+            await enteredGate.wait(50);
+          }
+        }
+        await rm(path, options);
+      },
+      stat: async (path) => {
+        if (scenario === "enoent" && path.endsWith(".lock") && forcedEnoent) {
+          forcedEnoent = false;
+          await rm(path, { force: true });
+          await enteredGate.wait(50);
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        }
+        if (scenario === "stale" && path.endsWith(".lock")) {
+          const text = await readFile(path, "utf8").catch(() => "");
+          if (text === "stale") {
+            staleSeen += 1;
+            if (staleSeen >= 2) {
+              staleGate.release();
+            }
+            await staleGate.wait(50);
+            const info = await stat(path);
+            return { mtimeMs: info.mtimeMs - 31_000 };
+          }
+        }
+        return await stat(path);
+      },
+      writeFile: async (path, data, encoding) => {
+        if (failTokenWrite && path.endsWith(".lock")) {
+          failTokenWrite = false;
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        }
+        await writeFile(path, data, encoding);
+      },
+    };
+
+    const store = createCacheStore({ fs, lockRetryMs: 1 });
+    return {
+      getMaxInside: () => maxInside,
+      writeToCache: store.writeToCache,
+    };
+  }
 
   it("retries a vanished lock without unlinking its replacement", async () => {
-    const { code, stderr, stdout } = await new Promise<{
-      code: number | null;
-      stderr: string;
-      stdout: string;
-    }>((resolve, reject) => {
-      const child = spawn(
-        process.execPath,
-        ["test", "./src/cache.lock-race.fixture.ts"],
-        { cwd: process.cwd() }
-      );
-      const out: Buffer[] = [];
-      const err: Buffer[] = [];
-      child.stdout.on("data", (chunk: Buffer) => {
-        out.push(chunk);
-      });
-      child.stderr.on("data", (chunk: Buffer) => {
-        err.push(chunk);
-      });
-      child.on("error", reject);
-      child.on("close", (status: number | null) => {
-        resolve({
-          code: status,
-          stderr: Buffer.concat(err).toString(),
-          stdout: Buffer.concat(out).toString(),
-        });
-      });
-    });
-    if (code !== 0) {
-      throw new Error(stderr || stdout || `lock race fixture exited ${code}`);
-    }
-  }, 15_000);
+    const harness = createRaceHarness("enoent");
+    const lockPath = `${buildCachePath(raceUrl, lockRaceDir)}.lock`;
+    await writeFile(lockPath, "", "utf8");
+
+    await Promise.all([
+      harness.writeToCache(
+        raceUrl,
+        raceEntry,
+        raceOptions,
+        undefined,
+        Date.now()
+      ),
+      harness.writeToCache(
+        raceUrl,
+        raceEntry,
+        raceOptions,
+        undefined,
+        Date.now() + 1
+      ),
+    ]);
+
+    expect(harness.getMaxInside()).toBe(1);
+  });
+
+  it("reclaims a stale lock across concurrent callers without overlapping", async () => {
+    const harness = createRaceHarness("stale");
+    const lockPath = `${buildCachePath(raceUrl, lockRaceDir)}.lock`;
+    await writeFile(lockPath, "stale", "utf8");
+
+    await Promise.all([
+      harness.writeToCache(
+        raceUrl,
+        raceEntry,
+        raceOptions,
+        undefined,
+        Date.now()
+      ),
+      harness.writeToCache(
+        raceUrl,
+        raceEntry,
+        raceOptions,
+        undefined,
+        Date.now() + 1
+      ),
+    ]);
+
+    expect(harness.getMaxInside()).toBe(1);
+  });
+
+  it("removes the lock file when writing its token fails", async () => {
+    const harness = createRaceHarness("token-write-fails");
+    const lockPath = `${buildCachePath(raceUrl, lockRaceDir)}.lock`;
+
+    await expect(
+      harness.writeToCache(raceUrl, raceEntry, raceOptions)
+    ).rejects.toThrow("ENOSPC");
+    expect(existsSync(lockPath)).toBe(false);
+
+    const started = Date.now();
+    await harness.writeToCache(raceUrl, raceEntry, raceOptions);
+    expect(Date.now() - started).toBeLessThan(200);
+  });
 });
