@@ -3,7 +3,7 @@ import { defineConfig } from "tsdown";
 export default defineConfig({
   banner: "#!/usr/bin/env node\n",
   clean: true,
-  dts: true,
+  dts: false,
   entry: ["src/index.ts"],
   format: ["esm"],
   hash: false,
