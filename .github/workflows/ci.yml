@@ -1,9 +1,13 @@
 name: CI
 
+# Markdown and LICENSE are not linted, typechecked or tested, so changes that
+# touch nothing else skip CI.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**/*.md", LICENSE]
   pull_request:
+    paths-ignore: ["**/*.md", LICENSE]
 
 # Cancel superseded runs on the same ref to save CI minutes.
 concurrency:
