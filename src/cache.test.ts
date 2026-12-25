@@ -353,6 +353,7 @@ describe("cache lock races", () => {
   ) {
     let inside = 0;
     let maxInside = 0;
+    let lockOpenAttempts = 0;
     let forcedEnoent = true;
     let staleSeen = 0;
     let staleRemovals = 0;
@@ -363,7 +364,12 @@ describe("cache lock races", () => {
 
     const fs: CacheFs = {
       mkdir,
-      open,
+      open: (path, flags) => {
+        if (path.endsWith(".lock")) {
+          lockOpenAttempts += 1;
+        }
+        return open(path, flags);
+      },
       readFile: async (path, encoding) => {
         const tracked = path.startsWith(lockRaceDir) && !path.endsWith(".lock");
         if (tracked) {
@@ -429,6 +435,7 @@ describe("cache lock races", () => {
 
     const store = createCacheStore({ fs, lockRetryMs: 1 });
     return {
+      getLockOpenAttempts: () => lockOpenAttempts,
       getMaxInside: () => maxInside,
       writeToCache: store.writeToCache,
     };
@@ -493,8 +500,8 @@ describe("cache lock races", () => {
     ).rejects.toThrow("ENOSPC");
     expect(existsSync(lockPath)).toBe(false);
 
-    const started = Date.now();
     await harness.writeToCache(raceUrl, raceEntry, raceOptions);
-    expect(Date.now() - started).toBeLessThan(200);
+    expect(harness.getLockOpenAttempts()).toBe(2);
+    expect(existsSync(lockPath)).toBe(false);
   });
 });
