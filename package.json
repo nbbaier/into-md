@@ -54,7 +54,7 @@
     "linkedom": "^0.18.13",
     "parse5": "^8.0.1",
     "playwright": "^1.63.0",
-    "turndown": "^7.2.4"
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
