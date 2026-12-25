@@ -45,7 +45,8 @@
     "release:patch": "npm version patch -m 'v%s' && bun run build && git push --follow-tags",
     "start": "bun run src/index.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify": "bun run --parallel check typecheck test"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
